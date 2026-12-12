@@ -4,5 +4,7 @@
   "perfectgf/ComfyUI-Krea2-Enhancer": "bcf96696fd8c662df5548d796a300f28d5511fc2",
   "enhancer_archive_sha256": "72c927dacc4bfa5559ffe1c0ea7df28f7cea267c3ce9a7b26cab38682bf98d40",
   "angoorr/cutom-nodes": "27beb26e12bebba895e9b1a2e28811899b12ee37",
-  "local_node_sha256": "9eff768c22e00b03543c591275c73a3d6ef836150968db24ce39b373736e56de"
+  "local_node_sha256": "9eff768c22e00b03543c591275c73a3d6ef836150968db24ce39b373736e56de",
+  "rgthree/rgthree-comfy": "bc48c6aaeca87bedbc14245d89f9bc6be37a630e",
+  "rgthree_archive_sha256": "13099cde4d2b1da0cdcec1d3aae934dcc7dde23f71e496795882311ff48ac0bd"
 }

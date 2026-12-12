@@ -5,12 +5,14 @@ from workflow_export import expected_export, raw_differences
 
 BUNDLE_SHA256 = "b6f9a241e34fe407a2b57f549bb5bed41b973f930ed3e61603083835b3385f72"
 
+POWER_LORA = "Power Lora Loader (rgthree)"
+DIVIDERS = ("divider", "divider#2")
+
 WIDGET_NAMES = {
     "UNETLoader": ("unet_name", "weight_dtype"),
     "CLIPLoader": ("clip_name", "type", "device"),
     "MarkdownNote": ("text",),
-    "RawPhoneLoRAStack": ("snapshot_v2", "snapshot_strength", "rawgirl_spicy_v4",
-                         "rawgirl_strength", "smartphone_slider", "smartphone_strength"),
+    POWER_LORA: ("divider", "PowerLoraLoaderHeaderWidget", "divider#2", "➕ Add Lora"),
     "CLIPTextEncode": ("text",),
     "EmptyLatentImage": ("width", "height", "batch_size"),
     "KSampler": ("seed", "control_after_generate", "steps", "cfg", "sampler_name", "scheduler", "denoise"),
@@ -44,6 +46,9 @@ def expected_representation(original):
             raise ValueError("Unexpected RawPhone source group font setting")
     for node in expected["nodes"]:
         node.setdefault("showAdvanced",None)
+        # PreviewImage renders a synthetic empty output socket for its inline preview.
+        if node["type"] == "PreviewImage" and node["outputs"] == []:
+            node["outputs"].append({"name": "images", "type": "IMAGE", "links": None})
         for slot in node["inputs"]+node["outputs"]:
             for key in SOCKET_DEFAULTS:
                 slot.setdefault(key,None)
@@ -54,9 +59,9 @@ def expected_representation(original):
             node["widgets_values_named"]=named
         else:
             node.pop("widgets_values",None)
-        # The pinned Markdown widget minimum grows these two notes, within their existing groups.
-        if node["id"] in (3,5):
-            if node["type"]!="MarkdownNote" or node["size"] != [462, {3:68,5:76}[node["id"]]]:
+        # The pinned Markdown renderer grows the VAE note to its widget minimum.
+        if node["id"] == 13:
+            if node["type"] != "MarkdownNote" or node["size"] != [618, 76]:
                 raise ValueError("Markdown size rule does not match the shipped nodes")
             node["size"][1]=88
     return expected
@@ -84,6 +89,9 @@ def expected_prompt(source):
             continue
         inputs=widget_values(n)
         inputs.pop("control_after_generate",None)
+        if n["type"] == POWER_LORA:
+            for name in DIVIDERS:
+                inputs.pop(name)
         prompt[str(i)]={"class_type":n["type"],"inputs":inputs}
     for _,origin,out,target,inp,_ in source["links"]:
         key=nodes[target]["inputs"][inp]["name"]
@@ -108,7 +116,7 @@ def check_presentation(source, actual):
         for key in ("title","pos","size"):
             if observed[i][key]!=n[key]:
                 raise AssertionError(f"Unexpected live {key} at node {i}")
-    for i in ("3","5"):
+    for i in ("13",):
         x,y=observed[i]["pos"]
         w,h=observed[i]["size"]
         if not any(gx<=x and gy<=y and x+w<=gx+gw and y+h<=gy+gh

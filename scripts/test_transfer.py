@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import hashlib
 import io
+import os
 from pathlib import Path
 import struct
 import tempfile
@@ -62,6 +63,19 @@ class Transfers(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all((s,e)==(1,1) for _,s,e in self.log))
         await self.run_transfer()
         self.assertEqual(self.dest.read_bytes(),self.raw)
+    async def test_preferred_source_requires_token(self):
+        self.asset["primary_token"] = "CIVITAI_TOKEN"
+        with patch.dict(os.environ, {"CIVITAI_TOKEN": ""}):
+            await self.run_transfer()
+        self.assertEqual([path for path, _, _ in self.log], ["/b", "/b"])
+        self.dest.unlink()
+        self.log.clear()
+        with patch.dict(os.environ, {"CIVITAI_TOKEN": "fixture"}):
+            await self.run_transfer()
+        self.assertEqual(self.log[:2], [("/a", 1, 1), ("/b", 1, 1)])
+        self.assertEqual(self.log[2][0], "/a")
+        self.assertEqual(self.dest.read_bytes(), self.raw)
+
     async def test_stall_and_alternate(self):
         self.actions=['stall']
         out=io.StringIO()

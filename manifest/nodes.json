@@ -19,9 +19,9 @@
   },
   {
     "id": 4,
-    "type": "RawPhoneLoRAStack",
+    "type": "Power Lora Loader (rgthree)",
     "kind": "backend",
-    "provider": "RawPhone"
+    "provider": "rgthree"
   },
   {
     "id": 5,
@@ -124,5 +124,11 @@
     "type": "RawPhoneEnhancerChoice",
     "kind": "backend",
     "provider": "RawPhone"
+  },
+  {
+    "id": 22,
+    "type": "PreviewImage",
+    "kind": "backend",
+    "provider": "ComfyUI"
   }
 ]

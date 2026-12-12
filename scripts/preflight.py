@@ -19,7 +19,8 @@ from start_services import COMFY_USERNAME, EDITOR_PATH, ROOT, SHARE, discovered
 
 READY = """() => window.app?.rootGraph === window.graph && !!window.graph
  && typeof app.canvas?.setGraph === 'function' && typeof app.loadGraphData === 'function'
- && !!window.LiteGraph?.registered_node_types?.RawPhoneSocialExport"""
+ && !!window.LiteGraph?.registered_node_types?.RawPhoneSocialExport
+ && !!window.LiteGraph?.registered_node_types?.["Power Lora Loader (rgthree)"]"""
 URL = "http://127.0.0.1:8188"
 source = ROOT/"user/default/workflows/Original.json"
 report = Path(sys.argv[1])
@@ -67,7 +68,8 @@ def deny(url):
 def inspect(browser, doc, label):
     global stage
     from playwright.sync_api import expect
-    with browser.new_context(http_credentials={"username":COMFY_USERNAME,"password":comfy}, service_workers="block") as session:
+    credentials = {"username":COMFY_USERNAME,"password":comfy} if comfy is not None else None
+    with browser.new_context(http_credentials=credentials, service_workers="block") as session:
         page = session.new_page()
         # Exercise Chromium's native authentication challenge. HTTP request interception
         # does not populate the credentials Chromium reuses for the WebSocket upgrade.
@@ -186,7 +188,7 @@ def run():
         target.touch()
     comfy,jupyter=secrets.token_urlsafe(32),secrets.token_urlsafe(32)+"+&/="
     proc = subprocess.Popen([sys.executable,str(Path(__file__).with_name("start_services.py")),"--cpu-fixtures"],
-                            env={**os.environ,"COMFYUI_PASSWORD":comfy,"JUPYTER_PASSWORD":jupyter})
+                            env={**os.environ,"COMFYUI_PUBLIC":"0","COMFYUI_PASSWORD":comfy,"JUPYTER_PASSWORD":jupyter})
     try:
         stage="authenticated services"
         auth = {"Authorization":"Basic "+base64.b64encode((COMFY_USERNAME+":"+comfy).encode()).decode()}

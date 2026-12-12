@@ -1,5 +1,4 @@
 """Run inside a deployed, locally ready Pod to exercise the real immutable workflow."""
-import base64
 import hashlib
 import json
 import os
@@ -8,7 +7,7 @@ import time
 from urllib.request import Request, urlopen
 import uuid
 
-from start_services import COMFY_USERNAME
+from start_services import comfy_headers, public_comfy_enabled
 
 import torch
 from PIL import Image
@@ -24,10 +23,10 @@ print(torch.cuda.get_device_name(), torch.version.cuda, torch.cuda.get_arch_list
 fixture = Path("/usr/local/share/runpod/api-smoke.json")
 prompt = json.loads(fixture.read_text())
 client = str(uuid.uuid4())
-token = base64.b64encode((COMFY_USERNAME+":"+os.environ["COMFYUI_PASSWORD"]).encode()).decode()
+auth = comfy_headers(None if public_comfy_enabled(os.environ) else os.environ["COMFYUI_PASSWORD"])
 def request(path,data=None):
     req = Request("http://127.0.0.1:8188"+path,data=data,
-                  headers={"Authorization":"Basic "+token,"Content-Type":"application/json"})
+                  headers={**auth,"Content-Type":"application/json"})
     with urlopen(req, timeout=20) as response:
         return json.load(response)
 for mode,width,height in [("Native / preview",1024,1280),("Lanczos 2x",2048,2560),("AI 2x",2048,2560)]:

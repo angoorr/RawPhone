@@ -19,8 +19,8 @@ class RawPhoneContractTests(unittest.TestCase):
         self.assertEqual(representation_differences(self.original,self.rendered),[])
         live = [{**node,"id":str(node["id"])} for node in self.rendered["nodes"]]
         check_presentation(self.original,live)
-        live[2]["size"] = [462,120]
-        with self.assertRaisesRegex(AssertionError,"node 3"):
+        next(node for node in live if node["id"] == "13")["size"] = [618,120]
+        with self.assertRaisesRegex(AssertionError,"node 13"):
             check_presentation(self.original,live)
 
     def test_extra_metadata_named_value_and_rewired_slot_are_detected(self):

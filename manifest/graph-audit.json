@@ -1,5 +1,5 @@
 {
-  "sha256": "7b3d23481fc5985969d1f724e5c9f4ec32c910a31f4df8bdd5ff773bcb4bfbbf",
+  "sha256": "8e64431c403b06f986f18933f379cd27ae32f3e87daf74cabafc2c106d38141e",
   "format": 0.4,
   "nodes": [
     {
@@ -16,7 +16,7 @@
     },
     {
       "id": 4,
-      "type": "RawPhoneLoRAStack"
+      "type": "Power Lora Loader (rgthree)"
     },
     {
       "id": 5,
@@ -85,6 +85,10 @@
     {
       "id": 21,
       "type": "RawPhoneEnhancerChoice"
+    },
+    {
+      "id": 22,
+      "type": "PreviewImage"
     }
   ],
   "links": [
@@ -239,6 +243,14 @@
       10,
       0,
       "MODEL"
+    ],
+    [
+      20,
+      17,
+      0,
+      22,
+      0,
+      "IMAGE"
     ]
   ],
   "model_slots": {
@@ -248,7 +260,8 @@
     "14": "upscale_models/RealESRGAN_x2plus.pth"
   },
   "output": 19,
-  "style_slots": "None, None, None",
+  "style_slots": "Empty Power LoRA stack, model-only",
   "enhancer_switch": false,
-  "upscale": "AI 2x"
+  "upscale": "AI 2x",
+  "preview": 22
 }

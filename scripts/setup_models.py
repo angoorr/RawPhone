@@ -219,9 +219,13 @@ async def locked(client,a,dest,lockdir):
         if size and await asyncio.to_thread(verify,dest,a):
             log('Cached and verified '+dest.name);return
         sources=[]
-        for url in a['urls']:
+        primary_token = a.get('primary_token')
+        for index, url in enumerate(a['urls']):
+            if index == 0 and primary_token and not os.getenv(primary_token, '').strip():
+                log(f'{dest.name}: {primary_token} is unset; using the verified fallback')
+                continue
             try:
-                offset=1 if a.get('range_check')=='requires_pod_auth' else 0
+                offset=1 if primary_token or a.get('range_check')=='requires_pod_auth' else 0
                 async with response(client,url,offset,offset) as r:
                     m=re.fullmatch(rf'bytes {offset}-{offset}/(\d+)',r.headers.get('Content-Range',''))
                     if not m or (size and int(m[1])!=size) or await r.content.readexactly(1)==b'':continue

@@ -26,7 +26,24 @@ EDITOR_PATH = "/?rawphone=editor"
 COMFY_USERNAME = "admin"
 
 
+def public_comfy_enabled(env):
+    value = env.get("COMFYUI_PUBLIC", "0").strip()
+    if value not in ("", "0", "1"):
+        raise RuntimeError("Set COMFYUI_PUBLIC to 1 for public access or leave it unset")
+    return value == "1"
+
+
+def comfy_headers(password):
+    if password is None:
+        return {}
+    auth = base64.b64encode((COMFY_USERNAME+":"+password).encode()).decode()
+    return {"Authorization": "Basic " + auth}
+
+
 def render_gateway(hashed):
+    auth = ""
+    if hashed is not None:
+        auth = f"basic_auth {{\n            admin {hashed}\n            comfy {hashed}\n        }}"
     return """{
     admin off
     auto_https off
@@ -45,10 +62,7 @@ def render_gateway(hashed):
         respond "<!doctype html><title>ComfyUI</title><link rel='icon' href='data:,'><a href='/?rawphone=editor'>ComfyUI</a>" 200
     }
     handle {
-        basic_auth {
-            admin """ + hashed + """
-            comfy """ + hashed + """
-        }
+        """ + auth + """
         reverse_proxy 127.0.0.1:8189 {
             header_up -Authorization
         }
@@ -58,11 +72,13 @@ def render_gateway(hashed):
 
 
 def gateway_config(password):
-    result = subprocess.run(["caddy", "hash-password"], input=(password+"\n").encode(),
-                            capture_output=True, check=True)
-    hashed = result.stdout.decode().strip()
-    if not hashed.startswith("$2"):
-        raise RuntimeError("Caddy did not return a bcrypt hash")
+    hashed = None
+    if password is not None:
+        result = subprocess.run(["caddy", "hash-password"], input=(password+"\n").encode(),
+                                capture_output=True, check=True)
+        hashed = result.stdout.decode().strip()
+        if not hashed.startswith("$2"):
+            raise RuntimeError("Caddy did not return a bcrypt hash")
     cfg = Path("/run/rawphone.Caddyfile")
     fd = os.open(cfg, os.O_WRONLY | os.O_TRUNC | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as out:
@@ -83,7 +99,7 @@ def discovered(info, assets):
         "text_encoders": ("CLIPLoader", "clip_name"),
         "vae": ("VAELoader", "vae_name"),
         "upscale_models": ("UpscaleModelLoader", "model_name"),
-        "loras": ("RawPhoneLoRAStack", "snapshot_v2"),
+        "loras": ("LoraLoaderModelOnly", "lora_name"),
     }
     for row in assets:
         folder, name = row["destination"].split("/", 1)
@@ -96,7 +112,9 @@ def discovered(info, assets):
 
 def serve(cpu=False, fixtures=False):
     jupyter = credential("JUPYTER_PASSWORD")
-    comfy = credential("COMFYUI_PASSWORD")
+    comfy = None if public_comfy_enabled(os.environ) else credential("COMFYUI_PASSWORD")
+    if comfy is None:
+        print("ComfyUI public mode selected. The proxy URL grants access to the editor and API.", flush=True)
     cfg = gateway_config(comfy)
     app_env = {k:v for k,v in os.environ.items()
                if k not in ("HF_TOKEN", "CIVITAI_TOKEN", "CHARACTER_LORA_URL", "JUPYTER_PASSWORD", "COMFYUI_PASSWORD")}
@@ -145,8 +163,7 @@ def serve(cpu=False, fixtures=False):
                 # Wait for the backend listener before asking the gateway to proxy the health probe.
                 with socket.create_connection(("127.0.0.1", 8189), timeout=0.5):
                     pass
-                auth = base64.b64encode((COMFY_USERNAME+":"+comfy).encode()).decode()
-                with urlopen(Request("http://127.0.0.1:8188/object_info",headers={"Authorization":"Basic "+auth}), timeout=2) as response:
+                with urlopen(Request("http://127.0.0.1:8188/object_info",headers=comfy_headers(comfy)), timeout=2) as response:
                     info = json.load(response)
                     node_ids = {n["type"] for n in json.loads((SHARE/"nodes.json").read_text()) if n["kind"]=="backend"}
                     c_ready = node_ids.issubset(info)

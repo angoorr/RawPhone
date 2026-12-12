@@ -4,6 +4,20 @@ import tempfile
 import unittest
 
 from check_ci_result import check
+from start_services import comfy_headers, public_comfy_enabled, render_gateway
+
+class GatewayConfigurationTests(unittest.TestCase):
+    def test_access_mode_is_explicit_and_default_is_protected(self):
+        self.assertFalse(public_comfy_enabled({}))
+        self.assertFalse(public_comfy_enabled({"COMFYUI_PUBLIC":"0"}))
+        self.assertTrue(public_comfy_enabled({"COMFYUI_PUBLIC":"1"}))
+        with self.assertRaises(RuntimeError):
+            public_comfy_enabled({"COMFYUI_PUBLIC":"yes"})
+        self.assertIn("basic_auth",render_gateway("$2fixture"))
+        self.assertNotIn("basic_auth",render_gateway(None))
+        self.assertIn("reverse_proxy 127.0.0.1:8189",render_gateway(None))
+        self.assertEqual(comfy_headers(None),{})
+
 
 class ReleaseGateTests(unittest.TestCase):
     def setUp(self):
