@@ -1,0 +1,2 @@
+workflows/Original.json -text
+*.sh text eol=lf
