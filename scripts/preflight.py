@@ -4,13 +4,14 @@ import hashlib
 from importlib.metadata import distribution
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
 import sys
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from evidence import identity
@@ -40,81 +41,104 @@ def deny(url):
     raise AssertionError("Protected route did not deny anonymous request")
 
 
-def topology(doc):
-    nodes = {}
-    for n in doc["nodes"]:
-        assert n["id"] not in nodes
-        nodes[n["id"]] = n
-    links = {}
-    for row in doc["links"]:
-        i, origin, out, target, inp, typ = row
-        assert i not in links
-        a,b = nodes[origin]["outputs"][out],nodes[target]["inputs"][inp]
-        assert i in a["links"] and b["link"] == i
-        links[i] = [origin,a["name"],target,b["name"],typ]
-    return {i:n["type"] for i,n in nodes.items()},links
-
-
 def inspect(browser, doc, label):
+    global stage
     from playwright.sync_api import expect
     with browser.new_context(http_credentials={"username":"comfy","password":comfy}, service_workers="block") as session:
         page = session.new_page()
-        auth = "Basic "+base64.b64encode(("comfy:"+comfy).encode()).decode()
-        page.route(URL+"/**",lambda route:route.continue_(headers={**route.request.headers,"Authorization":auth}))
+        # Exercise Chromium's native authentication challenge. HTTP request interception
+        # does not populate the credentials Chromium reuses for the WebSocket upgrade.
         errors = []
-        page.on("pageerror", lambda error:errors.append(str(error)))
-        page.on("response", lambda r:errors.append(f"HTTP {r.status} {r.url.split('?')[0]}") if r.status >= 400 else None)
-        page.on("requestfailed", lambda r:errors.append(f"Request failed {r.url.split('?')[0]} {r.failure}"))
-        page.on("console", lambda msg:errors.append(msg.text) if msg.type=="error" else None)
+        challenges = []
+        sockets = {}
+        upgrades = []
+        cdp = session.new_cdp_session(page)
+        cdp.send("Network.enable")
+        cdp.on("Network.webSocketCreated",lambda event:sockets.update({event["requestId"]:event["url"]}))
+        def handshake(event):
+            socket = urlsplit(sockets.get(event["requestId"],""))
+            if socket.netloc == urlsplit(URL).netloc and socket.path == "/ws":
+                upgrades.append(event["response"]["status"])
+        cdp.on("Network.webSocketHandshakeResponseReceived",handshake)
+        def record(kind, url="", status=None):
+            path = urlsplit(url).path
+            # Distinguish reviewed local routes without exposing query strings or user-data paths.
+            is_local = urlsplit(url).netloc == urlsplit(URL).netloc
+            if not is_local or not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]*", path) or not path.startswith(("/api/","/assets/","/extensions/","/scripts/")):
+                path = "/" if is_local and path == "/" else None
+            elif path.startswith("/api/userdata/"):
+                path = "/api/userdata/<file>"
+            errors.append({"kind":kind,"path":path,"status":status})
+        page.on("pageerror", lambda error:record("page exception"))
+        def http_response(response):
+            if response.status < 400:
+                return
+            if (stage.endswith("browser navigation") and response.status == 401
+                and response.url == URL+"/" and response.request.is_navigation_request()
+                and response.headers.get("www-authenticate","").lower().startswith("basic ")):
+                challenges.append(401)
+                return
+            record("HTTP response",response.url,response.status)
+        page.on("response",http_response)
+        page.on("requestfailed", lambda request:record("request failed",request.url))
+        page.on("console", lambda msg:record("console error",msg.location.get("url",""))
+                if msg.type=="error" else None)
         page.add_init_script("window.rejections=[]; addEventListener('unhandledrejection',e=>rejections.push(String(e.reason?.stack||e.reason)))")
         try:
-            page.goto(URL+"/")
+            stage=f"{label}: browser navigation"
+            response = page.goto(URL+"/")
+            assert response and response.status==200, "Authenticated document did not return HTTP 200"
+            assert len(challenges)<=1, "Unexpected repeated authentication challenges"
+            stage=f"{label}: editor readiness"
             page.wait_for_function(READY, timeout=120000)
+            stage=f"{label}: workflow import"
             assert page.evaluate("async ([doc,name])=>await app.loadGraphData(doc,true,true,name)", [doc,label]) is not False
+            stage=f"{label}: active workflow tab"
             page.wait_for_function("""name => app.canvas.graph===app.rootGraph &&
                 app.extensionManager?.workflow?.activeWorkflow?.path?.includes(name)""",arg=label)
             expect(page.get_by_text("Missing Node Types",exact=True)).not_to_be_visible()
-            return page.evaluate("""async()=>{ const result=await app.graphToPrompt();
+            stage=f"{label}: graph export"
+            graph = page.evaluate("""async()=>{ const result=await app.graphToPrompt();
                 return {...result, presentation:app.rootGraph._nodes.map(n=>({id:n.id,title:n.title,pos:Array.from(n.pos),size:Array.from(n.size)}))}; }""")
+            # Save the export before checking browser diagnostics so a late error cannot hide it.
+            (report / ("initial.json" if label == "RawPhone" else "reopened.json")).write_text(json.dumps(graph))
+            stage=f"{label}: browser diagnostics"
+            for _ in page.evaluate("window.rejections || []"):
+                record("unhandled promise rejection")
+            stage=f"{label}: authenticated WebSocket"
+            # Wait for the actual editor connection, before the context closes.
+            deadline=time.monotonic()+10
+            while 101 not in upgrades and time.monotonic()<deadline:
+                page.wait_for_timeout(100)
+            assert 101 in upgrades, "ComfyUI WebSocket did not authenticate"
+            stage=f"{label}: browser diagnostics"
+            assert not errors, "Unexpected browser activity"
+            return graph
         finally:
-            errors.extend(page.evaluate("window.rejections || []"))
-            # Preserve evidence within the private CI artifact. No credential or token is included.
-            (report/(label+"-browser.json")).write_text(json.dumps(errors,indent=2))
-            if errors and sys.exc_info()[0] is None:
-                raise AssertionError("Unexpected browser errors")
+            (report/(label+"-browser.json")).write_text(json.dumps({"events":errors,"basic_challenges":challenges,"websocket_status":upgrades},indent=2))
 
 
-def compare(original, current):
-    a,b = ({n["id"]:n for n in d["nodes"]} for d in (original,current["workflow"]))
-    assert topology(original) == topology(current["workflow"]), "Graph topology changed"
-    assert set(a) == set(b)
-    for i,node in a.items():
-        saved = b[i]
-        for field in ("mode","properties","flags"):
-            assert all(saved.get(field,{}).get(k)==v for k,v in node.get(field,{}).items()) if isinstance(node.get(field),dict) else saved.get(field,0)==node.get(field,0),(i,field)
-        assert saved.get("widgets_values",[]) == node.get("widgets_values",[]), (i,"widget values")
-    live = {n["id"]:n for n in current["presentation"]}
-    for i,node in a.items():
-        for field in ("pos","size"):
-            assert live[i][field] == node[field], (i,field)
-        if "title" in node:
-            assert live[i]["title"] == node["title"], (i,"title")
-    out = current["output"]
-    checks = {
-        "1":{"unet_name":"rawgirlKrea2_v20Fp8.safetensors","weight_dtype":"default"},
-        "2":{"clip_name":"qwen3vl_4b_fp8_scaled.safetensors","type":"krea2","device":"default"},
-        "10":{"seed":314159,"steps":8,"cfg":1,"sampler_name":"euler","scheduler":"simple","denoise":1},
-        "11":{"vae_name":"qwen_image_vae.safetensors"},
-        "14":{"model_name":"RealESRGAN_x2plus.pth"},
-        "17":{"mode":"AI 2x"},
-    }
-    assert out["19"]["class_type"]=="RawPhoneSocialExport"
-    for i,items in checks.items():
-        for key,value in items.items():
-            assert out[i]["inputs"].get(key) == value, (i,key)
-    for i, origin, _, target, slot, _ in original["links"]:
-        input_name = a[target]["inputs"][slot]["name"]
-        assert str(target) in out and input_name in out[str(target)] and str(out[str(target)]["inputs"][input_name][0])==str(origin),(i,"prompt link")
+def compare(original, current, label):
+    global stage
+    from rawphone_contract import check_presentation, check_prompt, representation_differences
+    from workflow_export import raw_differences
+    stage=f"{label}: persisted workflow representation"
+    differences = representation_differences(original,current["workflow"])
+    (report/f"{label}-diff.json").write_text(json.dumps({
+        "raw":raw_differences(original,current["workflow"]),
+        "unexplained":differences,
+    },indent=2))
+    assert not differences, "Unexpected persisted representation changes"
+    gates["V02"]="PASS"
+    # The strict representation check, including all positional ports and link endpoints,
+    # simultaneously proves topology and saved named and positional widget values.
+    gates["V03"]=gates["V04"]="PASS"
+    stage=f"{label}: compiled API prompt"
+    check_prompt(original,current["output"])
+    gates["V05"]="PASS"
+    stage=f"{label}: live layout"
+    check_presentation(original,current["presentation"])
+    gates["V06"]="PASS"
 
 
 def run():
@@ -161,23 +185,14 @@ def run():
         assert frontend.version=="1.61.13"
         bundle = Path(frontend.locate_file("comfyui_frontend_package/static/assets"))
         evidence["frontend"] = {"version":frontend.version,"bundles":{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in bundle.glob("index-*.js")}}
-        assert evidence["frontend"]["bundles"]
+        from rawphone_contract import BUNDLE_SHA256
+        assert evidence["frontend"]["bundles"] == {"index-BmHD7cv_.js": BUNDLE_SHA256}, "Frontend bundle changed"
         with sync_playwright() as pw:
             browser=pw.chromium.launch(args=["--no-sandbox","--disable-dev-shm-usage"])
             first=inspect(browser,original,"RawPhone")
-            (report/"initial.json").write_text(json.dumps(first))
-            compare(original,first)
-            for gate in ("V03","V04","V05","V06"):
-                gates[gate]="PASS"
-            # Unknown frontend representation differences remain reviewable and fail closed.
-            from workflow_export import check_export
-            from workflow_export import expected_export, raw_differences
-            (report/"initial-diff.json").write_text(json.dumps(raw_differences(expected_export(original), first["workflow"])))
-            check_export(original,first["workflow"])
-            gates["V02"]="PASS"
+            compare(original,first,"initial")
             second=inspect(browser,first["workflow"],"RawPhoneReopened")
-            (report/"reopened.json").write_text(json.dumps(second))
-            compare(original,second)
+            compare(original,second,"reopened")
             assert second["output"]==first["output"]
             (report/"api-smoke.json").write_text(json.dumps(first["output"]))
             gates["V07"]="PASS"
@@ -188,16 +203,26 @@ def run():
         proc.terminate()
         proc.wait(timeout=15)
 
-code=1
-error=None
-evidence={}
-try:
-    run()
-    code=0
-except Exception as exc:
-    # Only the exception name is exported automatically. Graph/browser dumps are private CI evidence.
-    error=type(exc).__name__
-    print(f"Preflight failed at {stage}: {error}",flush=True)
-(report/"status").write_text(f"{code}\n")
-(report/"result.json").write_text(json.dumps(dict(status="PASS" if code==0 else "FAIL",run=sys.argv[2],
-    inputs=identity(),failing_stage=None if code==0 else stage,exception=error,gates=gates,**evidence),indent=2))
+evidence = {}
+
+def main():
+    code=1
+    error=None
+    try:
+        run()
+        code=0
+    except Exception as exc:
+        # Export only source locations, never exception arguments which can contain workflow data.
+        import traceback
+        error=type(exc).__name__
+        evidence["frames"] = [{"file":Path(f.filename).name,"line":f.lineno,"function":f.name}
+                              for f in traceback.extract_tb(exc.__traceback__)]
+        where=evidence["frames"][-1]
+        print(f"Preflight failed at {stage}: {error} ({where['file']}:{where['line']} in {where['function']})",flush=True)
+    (report/"status").write_text(f"{code}\n")
+    (report/"result.json").write_text(json.dumps(dict(status="PASS" if code==0 else "FAIL",run=sys.argv[2],
+        inputs=identity(),failing_stage=None if code==0 else stage,exception=error,gates=gates,**evidence),indent=2))
+
+
+if __name__ == "__main__":
+    main()

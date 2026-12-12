@@ -34,3 +34,5 @@ Outputs are under /opt/ComfyUI/output/RawPhone_Fast. The smoke command, after a 
 ## Readiness
 
 The pod starts authenticated ComfyUI and JupyterLab alongside the installer. Container logs show per-file five-second transfer speeds and recovered offsets. The startup status must report local_ready=True after model installation and discovery. Open both public proxy URLs to verify external access. Image pulls and extraction appear separately in RunPod System logs. A failed installer leaves both services up and retains staged pieces. After correcting a provider or access issue, restart the installer by restarting the container process only if its current filesystem will be retained. A fresh container downloads again.
+
+The December 12 browser-gate repair, its evidence and test scope are recorded in REPAIR_REPORT.md. The CI summary and preflight artifact identify the exact stage and source line if a check fails.

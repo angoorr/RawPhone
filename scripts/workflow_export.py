@@ -83,6 +83,8 @@ def raw_differences(before, after, path="workflow"):
 
     entries = []
     def walk(left, right, loc):
+        if type(left) in (int,float) and type(right) in (int,float) and left == right:
+            return
         if type(left) is not type(right):
             entries.append({"path":loc,"change":"type","expected":digest(left),"observed":digest(right)})
         elif isinstance(left, dict):
