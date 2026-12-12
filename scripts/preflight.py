@@ -26,6 +26,29 @@ report = Path(sys.argv[1])
 gates = {f"V{i:02}":"NOT_RUN" for i in range(1,9)}
 stage = "setup"
 
+FRONTEND_VERSION = "1.61.13"
+CI_EDITOR_SETTINGS = {
+    "Comfy.InstalledVersion": FRONTEND_VERSION,
+    "Comfy.TutorialCompleted": True,
+    "Comfy.Templates.HasOpenedLibrary": True,
+}
+
+
+def prepare_editor_profile(profile):
+    """Start the workflow test with a known post-onboarding editor profile."""
+    (profile/"subgraphs").mkdir(exist_ok=True)
+    (profile/"comfy.templates.json").write_text("[]", encoding="utf-8")
+    (profile/"comfy.settings.json").write_text(
+        json.dumps(CI_EDITOR_SETTINGS)+"\n", encoding="utf-8"
+    )
+
+
+def verify_editor_profile(settings):
+    for key, expected in CI_EDITOR_SETTINGS.items():
+        actual = settings.get(key)
+        if type(actual) is not type(expected) or actual != expected:
+            raise AssertionError(f"ComfyUI did not load the expected CI setting {key}")
+
 
 def read(url, headers=None):
     with urlopen(Request(url, headers=headers or {}), timeout=10) as r:
@@ -80,7 +103,12 @@ def inspect(browser, doc, label):
                 return
             record("HTTP response",response.url,response.status)
         page.on("response",http_response)
-        page.on("requestfailed", lambda request:record("request failed",request.url))
+        def request_failed(request):
+            record("request failed", request.url)
+            reason = request.failure or ""
+            errors[-1]["network_error"] = reason if re.fullmatch(r"net::ERR_[A-Z0-9_]+", reason) else None
+            errors[-1]["method"] = request.method
+        page.on("requestfailed", request_failed)
         page.on("console", lambda msg:record("console error",msg.location.get("url",""))
                 if msg.type=="error" else None)
         page.add_init_script("window.rejections=[]; addEventListener('unhandledrejection',e=>rejections.push(String(e.reason?.stack||e.reason)))")
@@ -148,9 +176,7 @@ def run():
     expected = json.loads((SHARE/"graph-audit.json").read_text())["sha256"]
     assert hashlib.sha256(source.read_bytes()).hexdigest()==expected
     gates["V01"]="PASS"
-    profile = source.parent.parent
-    (profile/"subgraphs").mkdir(exist_ok=True)
-    (profile/"comfy.templates.json").write_text("[]")
+    prepare_editor_profile(source.parent.parent)
     for asset in json.loads((SHARE/"assets.lock.json").read_text()):
         target = ROOT/"models"/asset["destination"]
         target.parent.mkdir(parents=True,exist_ok=True)
@@ -180,9 +206,11 @@ def run():
         assert read(URL+"/api/userdata/workflows%2FOriginal.json",auth)==source.read_bytes()
         assert all(n["type"] in data for n in json.loads((SHARE/"nodes.json").read_text()) if n["kind"]=="backend")
         assert discovered(data,json.loads((SHARE/"assets.lock.json").read_text()))
+        stage="disposable editor profile"
+        verify_editor_profile(json.loads(read(URL+"/api/settings", auth)))
         stage="editor import, export and reopen"
         frontend = distribution("comfyui-frontend-package")
-        assert frontend.version=="1.61.13"
+        assert frontend.version==FRONTEND_VERSION
         bundle = Path(frontend.locate_file("comfyui_frontend_package/static/assets"))
         evidence["frontend"] = {"version":frontend.version,"bundles":{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in bundle.glob("index-*.js")}}
         from rawphone_contract import BUNDLE_SHA256
