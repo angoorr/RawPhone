@@ -1,0 +1,254 @@
+{
+  "sha256": "7b3d23481fc5985969d1f724e5c9f4ec32c910a31f4df8bdd5ff773bcb4bfbbf",
+  "format": 0.4,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoader"
+    },
+    {
+      "id": 2,
+      "type": "CLIPLoader"
+    },
+    {
+      "id": 3,
+      "type": "MarkdownNote"
+    },
+    {
+      "id": 4,
+      "type": "RawPhoneLoRAStack"
+    },
+    {
+      "id": 5,
+      "type": "MarkdownNote"
+    },
+    {
+      "id": 6,
+      "type": "CLIPTextEncode"
+    },
+    {
+      "id": 7,
+      "type": "ConditioningZeroOut"
+    },
+    {
+      "id": 8,
+      "type": "EmptyLatentImage"
+    },
+    {
+      "id": 9,
+      "type": "MarkdownNote"
+    },
+    {
+      "id": 10,
+      "type": "KSampler"
+    },
+    {
+      "id": 11,
+      "type": "VAELoader"
+    },
+    {
+      "id": 12,
+      "type": "VAEDecode"
+    },
+    {
+      "id": 13,
+      "type": "MarkdownNote"
+    },
+    {
+      "id": 14,
+      "type": "UpscaleModelLoader"
+    },
+    {
+      "id": 15,
+      "type": "ImageUpscaleWithModel"
+    },
+    {
+      "id": 16,
+      "type": "ImageScaleBy"
+    },
+    {
+      "id": 17,
+      "type": "RawPhoneUpscaleChoice"
+    },
+    {
+      "id": 18,
+      "type": "MarkdownNote"
+    },
+    {
+      "id": 19,
+      "type": "RawPhoneSocialExport"
+    },
+    {
+      "id": 20,
+      "type": "Krea2T-Enhancer-Advanced"
+    },
+    {
+      "id": 21,
+      "type": "RawPhoneEnhancerChoice"
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      4,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      2,
+      0,
+      6,
+      0,
+      "CLIP"
+    ],
+    [
+      3,
+      4,
+      0,
+      21,
+      0,
+      "MODEL"
+    ],
+    [
+      4,
+      6,
+      0,
+      10,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      5,
+      6,
+      0,
+      7,
+      0,
+      "CONDITIONING"
+    ],
+    [
+      6,
+      7,
+      0,
+      10,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      7,
+      8,
+      0,
+      10,
+      3,
+      "LATENT"
+    ],
+    [
+      8,
+      10,
+      0,
+      12,
+      0,
+      "LATENT"
+    ],
+    [
+      9,
+      11,
+      0,
+      12,
+      1,
+      "VAE"
+    ],
+    [
+      10,
+      14,
+      0,
+      15,
+      0,
+      "UPSCALE_MODEL"
+    ],
+    [
+      11,
+      12,
+      0,
+      15,
+      1,
+      "IMAGE"
+    ],
+    [
+      12,
+      12,
+      0,
+      16,
+      0,
+      "IMAGE"
+    ],
+    [
+      13,
+      12,
+      0,
+      17,
+      0,
+      "IMAGE"
+    ],
+    [
+      14,
+      15,
+      0,
+      17,
+      1,
+      "IMAGE"
+    ],
+    [
+      15,
+      16,
+      0,
+      17,
+      2,
+      "IMAGE"
+    ],
+    [
+      16,
+      17,
+      0,
+      19,
+      0,
+      "IMAGE"
+    ],
+    [
+      17,
+      4,
+      0,
+      20,
+      0,
+      "MODEL"
+    ],
+    [
+      18,
+      20,
+      0,
+      21,
+      1,
+      "MODEL"
+    ],
+    [
+      19,
+      21,
+      0,
+      10,
+      0,
+      "MODEL"
+    ]
+  ],
+  "model_slots": {
+    "1": "diffusion_models/rawgirlKrea2_v20Fp8.safetensors",
+    "2": "text_encoders/qwen3vl_4b_fp8_scaled.safetensors",
+    "11": "vae/qwen_image_vae.safetensors",
+    "14": "upscale_models/RealESRGAN_x2plus.pth"
+  },
+  "output": 19,
+  "style_slots": "None, None, None",
+  "enhancer_switch": false,
+  "upscale": "AI 2x"
+}
