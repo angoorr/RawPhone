@@ -1,7 +1,9 @@
 from pathlib import Path
 import json
 import tempfile
+import sys
 import unittest
+from unittest.mock import patch
 
 from check_ci_result import check
 from start_services import comfy_headers, public_comfy_enabled, render_gateway
@@ -61,6 +63,52 @@ class ReleaseGateTests(unittest.TestCase):
         (self.root/"result.json").write_text("{")
         with self.assertRaises(ValueError):
             check(self.root, "current")
+
+
+class ReopenDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(sys, "argv", ["preflight.py", ".", "fixture"]):
+            import preflight
+        self.pf = preflight
+        self.event = dict(kind="request failed", path=None, network_error="net::ERR_ABORTED",
+                          method="GET", resource_type="fetch", navigation=False)
+        self.browser = object()
+        self.workflow = {"nodes": []}
+
+    def test_one_fresh_reopen_preserves_attempt_identity(self):
+        failure = self.pf.BrowserDiagnosticsError([self.event])
+        with patch.object(self.pf, "inspect", side_effect=[failure, "verified"]) as inspect:
+            self.assertEqual(self.pf.reopen(self.browser,self.workflow), "verified")
+        self.assertEqual(inspect.call_count, 2)
+        self.assertEqual(inspect.call_args.args, (self.browser,self.workflow,"RawPhoneReopened"))
+        self.assertEqual(inspect.call_args.kwargs, {"evidence_suffix":"-retry"})
+
+    def test_repeated_cancellation_remains_fatal(self):
+        failure = self.pf.BrowserDiagnosticsError([self.event])
+        with patch.object(self.pf, "inspect", side_effect=failure) as inspect:
+            with self.assertRaises(self.pf.BrowserDiagnosticsError):
+                self.pf.reopen(self.browser,self.workflow)
+        self.assertEqual(inspect.call_count, 2)
+
+    def test_critical_and_multiple_events_never_yield_a_retry(self):
+        cases = [
+            [{**self.event, "path":"/api/userdata/<file>"}],
+            [{**self.event, "path":"/assets/load.js"}],
+            [{**self.event, "navigation":True}],
+            [{**self.event, "resource_type":"script"}],
+            [{**self.event, "method":"POST"}],
+            [{**self.event, "network_error":"net::ERR_CONNECTION_REFUSED"}],
+            [self.event, self.event],
+            [{"kind":"page exception"}],
+            [{"kind":"HTTP response", "status":500}],
+        ]
+        for events in cases:
+            with self.subTest(events=events):
+                failure=self.pf.BrowserDiagnosticsError(events)
+                with patch.object(self.pf, "inspect", side_effect=failure) as inspect:
+                    with self.assertRaises(self.pf.BrowserDiagnosticsError):
+                        self.pf.reopen(self.browser,self.workflow)
+                inspect.assert_called_once()
 
 if __name__=="__main__":
     unittest.main()

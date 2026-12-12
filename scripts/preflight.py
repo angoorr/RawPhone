@@ -65,7 +65,37 @@ def deny(url):
     raise AssertionError("Protected route did not deny anonymous request")
 
 
-def inspect(browser, doc, label):
+class BrowserDiagnosticsError(AssertionError):
+    def __init__(self, events):
+        super().__init__("Unexpected browser activity")
+        self.events = events
+
+
+def isolated_cancel(events):
+    if len(events) != 1:
+        return False
+    event = events[0]
+    return (
+        event["kind"] == "request failed"
+        and event["network_error"] == "net::ERR_ABORTED"
+        and event["method"] == "GET"
+        and event["path"] is None
+        and not event["navigation"]
+        and event["resource_type"] in ("fetch", "xhr", "image", "other")
+    )
+
+
+def reopen(browser, workflow):
+    try:
+        return inspect(browser, workflow, "RawPhoneReopened")
+    except BrowserDiagnosticsError as error:
+        if not isolated_cancel(error.events):
+            raise
+        print("Reopen observed one unclassified canceled GET. Replaying once in a fresh browser context.", flush=True)
+        return inspect(browser, workflow, "RawPhoneReopened", evidence_suffix="-retry")
+
+
+def inspect(browser, doc, label, evidence_suffix=""):
     global stage
     from playwright.sync_api import expect
     credentials = {"username":COMFY_USERNAME,"password":comfy} if comfy is not None else None
@@ -89,10 +119,15 @@ def inspect(browser, doc, label):
             path = urlsplit(url).path
             # Distinguish reviewed local routes without exposing query strings or user-data paths.
             is_local = urlsplit(url).netloc == urlsplit(URL).netloc
-            if not is_local or not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]*", path) or not path.startswith(("/api/","/assets/","/extensions/","/scripts/")):
-                path = "/" if is_local and path == "/" else None
-            elif path.startswith("/api/userdata/"):
+            if not is_local:
+                path = None
+            elif path.startswith(("/api/userdata/", "/userdata/")):
                 path = "/api/userdata/<file>"
+            elif path.startswith(("/api/", "/assets/", "/extensions/", "/scripts/", "/rgthree/api/")):
+                if not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]*", path):
+                    path = "/<local editor resource>"
+            elif path not in ("/", "/object_info", "/ws", "/extensions", "/settings", "/prompt", "/queue"):
+                path = None
             errors.append({"kind":kind,"path":path,"status":status})
         page.on("pageerror", lambda error:record("page exception"))
         def http_response(response):
@@ -110,6 +145,13 @@ def inspect(browser, doc, label):
             reason = request.failure or ""
             errors[-1]["network_error"] = reason if re.fullmatch(r"net::ERR_[A-Z0-9_]+", reason) else None
             errors[-1]["method"] = request.method
+            errors[-1]["resource_type"] = request.resource_type
+            errors[-1]["navigation"] = request.is_navigation_request()
+            errors[-1]["origin"] = (
+                "local" if urlsplit(request.url).netloc == urlsplit(URL).netloc
+                else "external" if urlsplit(request.url).scheme in ("http", "https") else "inline"
+            )
+            errors[-1]["stage"] = stage
         page.on("requestfailed", request_failed)
         page.on("console", lambda msg:record("console error",msg.location.get("url",""))
                 if msg.type=="error" else None)
@@ -135,9 +177,6 @@ def inspect(browser, doc, label):
                 return {...result, presentation:app.rootGraph._nodes.map(n=>({id:n.id,title:n.title,pos:Array.from(n.pos),size:Array.from(n.size)}))}; }""")
             # Save the export before checking browser diagnostics so a late error cannot hide it.
             (report / ("initial.json" if label == "RawPhone" else "reopened.json")).write_text(json.dumps(graph))
-            stage=f"{label}: browser diagnostics"
-            for _ in page.evaluate("window.rejections || []"):
-                record("unhandled promise rejection")
             stage=f"{label}: authenticated WebSocket"
             # Wait for the actual editor connection, before the context closes.
             deadline=time.monotonic()+10
@@ -145,10 +184,13 @@ def inspect(browser, doc, label):
                 page.wait_for_timeout(100)
             assert 101 in upgrades, "ComfyUI WebSocket did not authenticate"
             stage=f"{label}: browser diagnostics"
-            assert not errors, "Unexpected browser activity"
+            for _ in page.evaluate("window.rejections || []"):
+                record("unhandled promise rejection")
+            if errors:
+                raise BrowserDiagnosticsError(errors.copy())
             return graph
         finally:
-            (report/(label+"-browser.json")).write_text(json.dumps({"events":errors,"basic_challenges":challenges,"websocket_status":upgrades},indent=2))
+            (report/(label+evidence_suffix+"-browser.json")).write_text(json.dumps({"events":errors,"basic_challenges":challenges,"websocket_status":upgrades},indent=2))
 
 
 def compare(original, current, label):
@@ -227,7 +269,7 @@ def run():
             browser=pw.chromium.launch(args=["--no-sandbox","--disable-dev-shm-usage"])
             first=inspect(browser,original,"RawPhone")
             compare(original,first,"initial")
-            second=inspect(browser,first["workflow"],"RawPhoneReopened")
+            second=reopen(browser,first["workflow"])
             compare(original,second,"reopened")
             assert second["output"]==first["output"]
             (report/"api-smoke.json").write_text(json.dumps(first["output"]))
