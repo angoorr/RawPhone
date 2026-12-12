@@ -4,7 +4,7 @@
 |---|---|
 | Pod type | GPU Pod in Secure Cloud |
 | GPU | 1× RTX 4090, 24 GB VRAM. Select a host supporting CUDA 13.0, with NVIDIA 580-family or newer driver and at least 32 GB host RAM. This target is unbenchmarked. |
-| Image | After successful private GHCR publication, copy the exact ghcr.io/OWNER/rawphone-social@sha256:… from CI. Use RunPod registry authentication for a private image. |
+| Image | After successful publication, use the immutable GHCR digest or the verified optional Docker Hub mirror from the GitHub Actions summary. Use RunPod registry authentication for the chosen private image. |
 | Start command / entrypoint override | Blank |
 | Container disk | 70 GB |
 | Volume disk / network volume | 0 GB / none |
@@ -22,7 +22,7 @@
 | CHARACTER_LORA_FILENAME | Optional explicit .safetensors basename. Usually blank. |
 | CHARACTER_LORA_SHA256 | Optional trusted digest for HF. Required for a non-HF character source. Usually blank. |
 | MODEL_DOWNLOAD_WORKERS | Blank means one job per enabled file, six by default, seven if you enable either the restricted LoRA or a character, and eight if both are enabled. An override is 1–32. |
-| MODEL_STREAMS_PER_LARGE_FILE | Blank for automatic tiers. Integer 1–4 acts as a cap. The checkpoint uses four connections and the encoder three. A 457 MB character uses two. |
+| MODEL_STREAMS_PER_LARGE_FILE | Blank for automatic tiers. Integer 1–4 acts as a cap with a two-piece minimum above 400 MB. The checkpoint uses four connections, and the encoder and VAE use three. A 457 MB character uses two. |
 | MODEL_MAX_CONNECTIONS | Blank means 32. Override 1–64. |
 | MODEL_MAX_CONNECTIONS_PER_ORIGIN | Blank means up to eight, bounded by the global cap. |
 | MODEL_TRANSFER_TIMEOUT | Blank means 3600 seconds. Override 1–86400. This recovery deadline differs from the ten-minute cold-start target. |

@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 import aiohttp
 
 WINDOW = 25
-RATE = 2_000_000
+RATE = 50_000_000
 INTERVAL = 5
 RETRIES = 9
 CHUNK = 256 * 1024
@@ -133,16 +133,22 @@ async def character(client):
     if not re.fullmatch('[a-f0-9]{64}',digest):raise InstallIssue('A non-HF URL needs CHARACTER_LORA_SHA256; for HF use a huggingface.co file URL')
     return dict(destination='loras/character/'+name,bytes=size,sha256=digest,urls=[url])
 
-async def move_piece(client, a, target, start, end, index, sources, offsets):
+def sync_piece(target):
+    with target.open('r+b') as written:
+        os.fsync(written.fileno())
+
+
+async def move_piece(client, a, target, start, end, index, sources, offsets, lengths):
     received=target.stat().st_size if target.exists() else 0
     if received>end-start+1:raise ValueError('Oversize retained piece')
     offsets[index]=received
     for attempt in range(RETRIES):
+        source = sources[attempt % len(sources)]
         if start+received>end:return
         cursor=start+received
         try:
-            async with response(client,sources[attempt%len(sources)],cursor,end,a.get('_etags',{}).get(sources[attempt%len(sources)])) as r:
-                tag=a.get("_etags",{}).get(sources[attempt%len(sources)])
+            async with response(client,source,cursor,end,a.get('_etags',{}).get(source)) as r:
+                tag=a.get("_etags",{}).get(source)
                 if tag and r.headers.get("ETag")!=tag:raise OSError("source validator changed")
                 expected=f"bytes {cursor}-{end}/{a['bytes']}"
                 if r.headers.get('Content-Range')!=expected:raise OSError('Content-Range mismatch')
@@ -169,25 +175,35 @@ async def move_piece(client, a, target, start, end, index, sources, offsets):
                                     while len(history)>1 and history[1][0]<=now-WINDOW:
                                         history.popleft()
                                     then,prior=history[0]
-                                    if now-then>=WINDOW and received-prior<RATE*(now-then):
-                                        raise TimeoutError('slow rolling window')
+                                    active = sum(offsets[i] < length for i, length in enumerate(lengths))
+                                    elapsed = now - then
+                                    if start + received <= end and elapsed >= WINDOW:
+                                        speed = (received - prior) / elapsed
+                                        target_rate = RATE / max(1, active)
+                                        if speed < target_rate:
+                                            raise TimeoutError(f"slow over {elapsed:.1f}s, {speed/1e6:.1f} MB/s below {target_rate/1e6:.1f} MB/s range share")
                                     tick=now+interval
                                 if done:break
                         finally:
                             if not read.done():
                                 read.cancel()
                                 with contextlib.suppress(asyncio.CancelledError):await read
-                    os.fsync(out.fileno())
-                return
         except (OSError,aiohttp.ClientError,TimeoutError) as exc:
-            log(f"{Path(a['destination']).name} piece {index+1} reconnect at {start+received} ({type(exc).__name__}); retaining bytes")
+            reason = str(exc) if isinstance(exc, TimeoutError) and str(exc).startswith("slow over ") else type(exc).__name__
+            next_host = urlsplit(sources[(attempt+1) % len(sources)]).hostname
+            log(f"{Path(a['destination']).name} piece {index+1} reconnect at {start+received} via {next_host} ({reason}); retaining bytes")
             if attempt+1<RETRIES:await asyncio.sleep(min(5,attempt)+random.random()/4)
+        else:
+            await asyncio.to_thread(sync_piece, target)
+            return
     raise RuntimeError('Range retry limit; supply a same-SHA-256 range-capable mirror for '+a['destination'])
 
-def verify(path,a):
+def verify(path,a,digest=None):
     if not path.is_file() or path.stat().st_size!=a['bytes']:return False
-    with path.open('rb') as f:
-        if hashlib.file_digest(f,'sha256').hexdigest()!=a['sha256']:return False
+    if digest is None:
+        with path.open('rb') as f:
+            digest = hashlib.file_digest(f,'sha256').hexdigest()
+    if digest != a['sha256']:return False
     if not a['destination'].lower().endswith('.safetensors'):return True
     from safetensors import safe_open
     with safe_open(str(path),framework='np') as f:return bool(f.keys())
@@ -206,13 +222,21 @@ async def locked(client,a,dest,lockdir):
     tic=time.monotonic()
     offsets=[0]*4
     size=a.get('bytes')
+    phase = 'checking cached file and sources'
+    assembled_bytes = 0
     async def report():
         prev=0;last=tic
         while True:
             await asyncio.sleep(INTERVAL)
             now=time.monotonic();cur=sum(offsets)
             total=f'{size/1e6:.1f}' if size else '?'
-            log(f'{dest.name}: {cur/1e6:.1f}/{total} MB, {max(0,cur-prev)/(now-last)/1e6:.1f} MB/s')
+            if phase == 'downloading' and cur < size:
+                log(f'{dest.name}: {cur/1e6:.1f}/{total} MB, {max(0,cur-prev)/(now-last)/1e6:.1f} MB/s')
+            elif phase == 'assembling and hashing':
+                log(f'{dest.name}: assembling and hashing {assembled_bytes/1e6:.1f}/{total} MB')
+            else:
+                status = 'all bytes received; flushing pieces' if phase == 'downloading' else phase
+                log(f'{dest.name}: {status}')
             prev=cur;last=now
     monitor=asyncio.create_task(report())
     try:
@@ -243,33 +267,50 @@ async def locked(client,a,dest,lockdir):
         if discovered_size and await asyncio.to_thread(verify,dest,a):
             log('Cached and verified '+dest.name);return
         count=pieces(size)
+        if a.get('id') == 'vae' and 64 * 1024**2 <= size <= 400_000_000:
+            count = 3
         limit=os.getenv('MODEL_STREAMS_PER_LARGE_FILE')
         if limit:
             if limit not in ('1','2','3','4'):raise InstallIssue('MODEL_STREAMS_PER_LARGE_FILE must be 1 through 4')
-            count=min(count,int(limit))
-        log(f'Start {dest.name}: {size} bytes, {count} pieces')
+            count=min(count,max(2 if size > 400_000_000 else 1,int(limit)))
+        phase = 'downloading'
+        log(f'Start {dest.name}: {size} bytes, {count} pieces from {urlsplit(sources[0]).hostname}')
         stage=lockdir/(a['sha256']+'-'+str(size)+'-'+str(count))
         stage.mkdir(exist_ok=True)
         parts=[stage/f'piece-{i}' for i in range(count)]
-        jobs=[move_piece(client,a,p,size*i//count,size*(i+1)//count-1,i,sources,offsets) for i,p in enumerate(parts)]
+        lengths = [size*(i+1)//count - size*i//count for i in range(count)]
+        jobs=[move_piece(client,a,p,size*i//count,size*(i+1)//count-1,i,sources,offsets,lengths) for i,p in enumerate(parts)]
         statuses=await asyncio.gather(*jobs,return_exceptions=True)
         errors=[s for s in statuses if isinstance(s,Exception)]
         if errors:raise ExceptionGroup("Incomplete pieces",errors)
+        network_elapsed = time.monotonic() - tic
+        phase = 'assembling and hashing' if count > 1 else 'verifying SHA-256 and file format'
+        log(f'{dest.name}: all {size/1e6:.1f} MB received; {phase}')
         def publish():
-            import shutil
-            candidate=parts[0]
-            if count>1:
-                candidate=stage/'assembled'
+            nonlocal assembled_bytes
+            candidate = parts[0]
+            digest = None
+            if count > 1:
+                hash_state = hashlib.sha256()
+                candidate = stage / 'assembled'
                 with candidate.open('wb') as out:
-                    for p in parts:
-                        with p.open('rb') as f:shutil.copyfileobj(f,out,4*1024**2)
-            if not verify(candidate,a):
+                    for piece in parts:
+                        with piece.open('rb') as src:
+                            while block := src.read(4 * 1024**2):
+                                if out.write(block) != len(block):
+                                    raise OSError('Short assembly write')
+                                hash_state.update(block)
+                                assembled_bytes += len(block)
+                    out.flush()
+                    os.fsync(out.fileno())
+                digest = hash_state.hexdigest()
+            if not verify(candidate,a,digest):
                 log(f'{dest.name}: SHA-256, length or Safetensors validation failed; preserving staged version')
                 raise ValueError('Integrity failed; retained pieces for '+dest.name)
             os.replace(candidate,dest)
             for p in parts:p.unlink(missing_ok=True)
         await asyncio.to_thread(publish)
-        log(f'Installed and verified {dest.name} ({size/1e6/(time.monotonic()-tic):.1f} MB/s average)')
+        log(f'Installed and verified {dest.name} (transfer {network_elapsed:.1f}s, finalization {time.monotonic()-tic-network_elapsed:.1f}s)')
     finally:
         monitor.cancel()
         with contextlib.suppress(asyncio.CancelledError):await monitor
@@ -307,7 +348,7 @@ async def main():
     timeout = setting("MODEL_TRANSFER_TIMEOUT",3600,86400)
     slots = asyncio.Semaphore(workers)
     resolver = PublicResolver()
-    connector = aiohttp.TCPConnector(limit=maximum,limit_per_host=per_origin,resolver=resolver)
+    connector = aiohttp.TCPConnector(limit=maximum,limit_per_host=per_origin,resolver=resolver,force_close=True)
     async with aiohttp.ClientSession(connector=connector, cookie_jar=aiohttp.DummyCookieJar(),
             timeout=aiohttp.ClientTimeout(total=None,sock_connect=10,sock_read=15),auto_decompress=False) as client:
         async def task(asset):

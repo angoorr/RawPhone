@@ -7,4 +7,8 @@
 - Source archive checks and local fixtures cover model discovery, the Civitai preference and fallback policy, stalls, retained offsets, multipart assembly and final hash validation. The pinned editor is tested with the actual custom nodes and placeholder weight files to cover workflow import, tab activation, export, reopen and WebSocket connectivity. The projected browser export accounts for the empty rgthree widget shell, the preview's synthetic output slot and the renderer's minimum VAE-note height. The shipped workflow is never rewritten.
 - Credentialed Civitai delivery, Linux image publication, GPU inference and fresh RunPod deployment timing require external verification.
 
+## Model installer timing follow-up
+
+In logs (36), all seven enabled files started within about 1.4 seconds. The checkpoint and encoder reached their full byte counts at about 114 seconds after container startup. Their 0.0 MB/s lines came from the old reporter while finalization was pending. The log ended before final verification. This revision uses the user's 50 MB/s per-file recovery target in place of the reference 2 MB/s per-piece floor, and prints disk finalization separately. It hashes assembled pieces in the same pass that joins them. The layer path retains the reference balanced four-way runtime partition and gzip settings. The optional mirror and baseline comparison require a publishing run. Live transfer/finalization and image pull timings remain unmeasured for this revision.
+
 REPAIR_REPORT.md documents the earlier v1.2 CI failure and repair.

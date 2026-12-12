@@ -27,6 +27,16 @@ class Transfers(unittest.IsolatedAsyncioTestCase):
             headers={'Content-Range':f'bytes {start}-{end}/{len(self.raw)}'}
             if mode=='changed':data=b'x'*len(data)
             if mode=='wrong':headers['Content-Range']='bytes 0-1/2'
+            if mode=='below50':
+                r=web.StreamResponse(status=206,headers=headers)
+                await r.prepare(req)
+                try:
+                    for offset in range(0,len(data),40_000):
+                        await r.write(data[offset:offset+40_000])
+                        await asyncio.sleep(.01)
+                except ConnectionError:
+                    pass
+                return r
             if mode=='slow25':
                 r=web.StreamResponse(status=206,headers=headers);await r.prepare(req)
                 try:
@@ -125,6 +135,33 @@ class Transfers(unittest.IsolatedAsyncioTestCase):
         self.actions=['wrong','ok']
         await self.run_transfer()
         self.assertEqual([s for u,s,e in self.log if e],[0,0])
+    async def test_exact_reconnect_below_50_while_bytes_arrive(self):
+        count = 1_200_000
+        header = f'{{"x":{{"dtype":"U8","shape":[{count}],"data_offsets":[0,{count}]}}}}'.encode()
+        self.raw = struct.pack('<Q',len(header)) + header + bytes(count)
+        self.asset.update(bytes=len(self.raw), sha256=hashlib.sha256(self.raw).hexdigest())
+        self.actions = ['below50']
+        out = io.StringIO()
+        with patch.object(m,'WINDOW',.09),contextlib.redirect_stdout(out):
+            await self.run_transfer()
+        requests = [(path,start,end) for path,start,end in self.log if end > start]
+        self.assertEqual([entry[0] for entry in requests], ['/a','/b'])
+        self.assertEqual(requests[0][1], 0)
+        self.assertGreaterEqual(requests[1][1], 240_000)
+        self.assertEqual(requests[1][1] % 40_000, 0)
+        self.assertIn(f"reconnect at {requests[1][1]}", out.getvalue())
+        self.assertIn("below 50.0 MB/s range share", out.getvalue())
+        self.assertEqual(self.dest.read_bytes(),self.raw)
+
+    async def test_multipart_finishing_hashes_as_it_assembles(self):
+        out = io.StringIO()
+        with patch.object(m,'pieces',return_value=3),contextlib.redirect_stdout(out):
+            await self.run_transfer()
+        self.assertIn('received; assembling and hashing',out.getvalue())
+        self.assertIn('Installed and verified',out.getvalue())
+        self.assertNotIn('0.0 MB/s',out.getvalue())
+        self.assertEqual(self.dest.read_bytes(),self.raw)
+
     async def test_production_window(self):
         self.actions=['slow25']
         out=io.StringIO()
