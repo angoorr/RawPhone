@@ -8,6 +8,8 @@ import time
 from urllib.request import Request, urlopen
 import uuid
 
+from start_services import COMFY_USERNAME
+
 import torch
 from PIL import Image
 
@@ -22,7 +24,7 @@ print(torch.cuda.get_device_name(), torch.version.cuda, torch.cuda.get_arch_list
 fixture = Path("/usr/local/share/runpod/api-smoke.json")
 prompt = json.loads(fixture.read_text())
 client = str(uuid.uuid4())
-token = base64.b64encode(("comfy:"+os.environ["COMFYUI_PASSWORD"]).encode()).decode()
+token = base64.b64encode((COMFY_USERNAME+":"+os.environ["COMFYUI_PASSWORD"]).encode()).decode()
 def request(path,data=None):
     req = Request("http://127.0.0.1:8188"+path,data=data,
                   headers={"Authorization":"Basic "+token,"Content-Type":"application/json"})

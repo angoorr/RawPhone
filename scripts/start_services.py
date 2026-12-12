@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -21,28 +22,51 @@ def credential(name):
     return value
 
 
+EDITOR_PATH = "/?rawphone=editor"
+COMFY_USERNAME = "admin"
+
+
+def render_gateway(hashed):
+    return """{
+    admin off
+    auto_https off
+    persist_config off
+}
+:8188 {
+    @landing {
+        method GET HEAD
+        path /
+        not query rawphone=editor
+    }
+    handle @landing {
+        header Content-Type "text/html; charset=utf-8"
+        header Cache-Control "no-store"
+        header Referrer-Policy "no-referrer"
+        respond "<!doctype html><title>ComfyUI</title><link rel='icon' href='data:,'><a href='/?rawphone=editor'>ComfyUI</a>" 200
+    }
+    handle {
+        basic_auth {
+            admin """ + hashed + """
+            comfy """ + hashed + """
+        }
+        reverse_proxy 127.0.0.1:8189 {
+            header_up -Authorization
+        }
+    }
+}
+"""
+
+
 def gateway_config(password):
-    result = subprocess.run(["caddy", "hash-password"], input=password+"\n",
-                            capture_output=True, text=True, check=True)
-    hashed = result.stdout.strip()
+    result = subprocess.run(["caddy", "hash-password"], input=(password+"\n").encode(),
+                            capture_output=True, check=True)
+    hashed = result.stdout.decode().strip()
     if not hashed.startswith("$2"):
         raise RuntimeError("Caddy did not return a bcrypt hash")
     cfg = Path("/run/rawphone.Caddyfile")
     fd = os.open(cfg, os.O_WRONLY | os.O_TRUNC | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as out:
-        out.write("""{
-    admin off
-    auto_https off
-}
-:8188 {
-    basic_auth {
-        comfy """ + hashed + """
-    }
-    reverse_proxy 127.0.0.1:8189 {
-        header_up -Authorization
-    }
-}
-""")
+        out.write(render_gateway(hashed))
     return cfg
 
 
@@ -94,8 +118,12 @@ def serve(cpu=False, fixtures=False):
     state = Path("/run/rawphone-status.json")
     started = time.monotonic()
     assets = json.loads((SHARE/"assets.lock.json").read_text())
+    if not fixtures:
+        from setup_models import enabled_assets
+        assets = enabled_assets(assets, os.environ)
     model_status = "fixtures" if fixtures else "running"
     previous = None
+    print("Starting ComfyUI on port 8188 and token-protected JupyterLab on port 8888.", flush=True)
     try:
         for key,args,env in commands:
             processes[key] = subprocess.Popen(args, cwd=ROOT, env=env, start_new_session=True)
@@ -109,10 +137,15 @@ def serve(cpu=False, fixtures=False):
                 del processes[key]
                 model_status = "verified" if code == 0 else "failed"
                 if code:
-                    print("Model install failed. Both web services remain available.", flush=True)
+                    print("WORKFLOW INCOMPLETE: model installer failed. Both web services stay available.", flush=True)
+                else:
+                    print(f"All models verified at process +{time.monotonic()-started:.1f}s", flush=True)
             c_ready = j_ready = choices = False
             try:
-                auth = base64.b64encode(("comfy:"+comfy).encode()).decode()
+                # Wait for the backend listener before asking the gateway to proxy the health probe.
+                with socket.create_connection(("127.0.0.1", 8189), timeout=0.5):
+                    pass
+                auth = base64.b64encode((COMFY_USERNAME+":"+comfy).encode()).decode()
                 with urlopen(Request("http://127.0.0.1:8188/object_info",headers={"Authorization":"Basic "+auth}), timeout=2) as response:
                     info = json.load(response)
                     node_ids = {n["type"] for n in json.loads((SHARE/"nodes.json").read_text()) if n["kind"]=="backend"}
@@ -135,7 +168,12 @@ def serve(cpu=False, fixtures=False):
                 tmp = state.with_suffix(".tmp")
                 tmp.write_text(json.dumps(status)+"\n")
                 tmp.replace(state)
-                print(f"Startup +{time.monotonic()-started:.1f}s {status}",flush=True)
+                for key,label in (("comfy","ComfyUI"),("jupyter","JupyterLab")):
+                    if status[key] and not (previous or {}).get(key):
+                        print(f"{label} locally reachable at process +{time.monotonic()-started:.1f}s", flush=True)
+                if status["local_ready"]:
+                    print("Both services and verified model choices are locally ready. Open ports 8188 and 8888 in RunPod Connect.", flush=True)
+                    print("=== TEMPLATE READY (inside Pod) ===", flush=True)
                 previous = status
             time.sleep(2)
     finally:

@@ -7,7 +7,7 @@ This source package uses the exact RawPhone_Social.json from the upload. The loc
 1. Extract the ZIP into the root of a **private** GitHub repository. Include .github, .dockerignore and .gitattributes. Run the validation workflow in Actions.
 2. Review rawphone-preflight in the run artifacts. Only a successful evidence run permits an image to build for publication. If the CPU browser gate reports a difference, keep the failed result and inspect the workflow exporter and browser data from a local evidence build before requesting release. Run locally on Linux amd64 with Docker and enough disk using the command below.
 3. On a private repository, manually dispatch the same workflow with publish_candidate checked after authorizing GHCR publication. Use the digest shown in the job summary. Give RunPod pull credentials if the GHCR package is private.
-4. Enter the settings in RUNPOD_SETTINGS.md. In Connect, open ComfyUI with username comfy and your COMFYUI_PASSWORD, and JupyterLab with its own credential. Refresh model choices after the verification log and open Original. Download outputs before stopping the Pod.
+4. Enter the settings in RUNPOD_SETTINGS.md. In Connect, click the blue ComfyUI link and sign in as admin with your COMFYUI_PASSWORD, and JupyterLab with its own credential. Refresh model choices after the verification log and open Original. Download outputs before stopping the Pod.
 
 For local CI diagnosis, use a new empty destination each run:
 
@@ -25,7 +25,7 @@ The first command exports evidence even for a failed browser test. Browser dump 
 | 11 VAELoader | vae/qwen_image_vae.safetensors | 0.254 | Official Comfy-Org Krea-2 repository. Same-digest HF mirror recorded. |
 | 14 UpscaleModelLoader | upscale_models/RealESRGAN_x2plus.pth | 0.067 | Official xinntao v0.2.1 asset. SHA-256 computed from the downloaded official bytes. |
 
-The optional style sources listed in the original README can be installed separately for experimentation. The three styles are not selected in node 4. RealisticSnapshotKrea2V2.safetensors was identified by the supplied HF digest. The README also lists RawGirlSpicyV4 (restricted, Civitai version 3428356 file 3323804) and krea-smartphone-photo-slider.safetensors (Civitai version 3151907 file 3032561). These optional Civitai downloads were excluded from startup. The package does not enable any LoRA. An optional personal character uses the private HF procedure in the settings sheet and can be selected manually in a slot of node 4.
+The startup manifest installs **RealisticSnapshotKrea2V2.safetensors** and **krea-smartphone-photo-slider.safetensors** into models/loras. Their commit-pinned Hugging Face mirrors matched both the Civitai release SHA-256 and expected byte count, and passed nonzero byte-range probes. To also download **RawGirlSpicyV4[Restricted].safetensors**, bind CIVITAI_TOKEN from an account authorized for the exact file (version 3428356, file 3323804). An anonymous probe returned 401, so its authenticated range remains to be validated on the Pod. The installer lists it as skipped when the token is absent. Select any installed LoRA manually at node 4, whose three saved choices remain None. A private HF character uses the separate settings in RUNPOD_SETTINGS.md.
 
 Outputs are under /opt/ComfyUI/output/RawPhone_Fast. The smoke command, after a locally verified deployment, queues the source workflow's checked API prompt in all three upscale modes with the default enhancement switch and LoRAs off:
 

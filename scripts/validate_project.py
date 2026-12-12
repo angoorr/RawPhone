@@ -44,13 +44,18 @@ while queue:
             queue.append(b)
 assert len(seen)==19 and visited==len(nodes)
 assets=parse("manifest/assets.lock.json")
-assert len(assets)==len({a["destination"] for a in assets})==4
+assert len(assets)==len({a["destination"] for a in assets})==7
 for a in assets:
     p=Path(a["destination"])
     assert not p.is_absolute() and ".." not in p.parts and len(a["sha256"])==64
-    assert nodes[a["nodes"][0]]["widgets_values"][0]==p.name
+    if a["required"]:
+        assert nodes[a["nodes"][0]]["widgets_values"][0]==p.name
+    else:
+        assert a["nodes"]==[4] and p.parts[0]=="loras"
+        assert nodes[4]["widgets_values"][::2]==["None","None","None"]
+        assert a["requires_token"]=="CIVITAI_TOKEN" if "requires_token" in a else a["install_by_default"]
 pack=parse("manifest/packs.json")
 p=root/"custom_nodes/ComfyUI-RawPhone-Fast/__init__.py"
 assert hashlib.sha256(p.read_bytes()).hexdigest()==pack["local_node_sha256"]
 assert "workflows/Original.json -text" in (root/".gitattributes").read_text()
-print("Verified immutable workflow, 21 node identities, 19 reciprocal graph links, dependency roles and 4 exact file selections.")
+print("Verified immutable workflow, 21 node identities, 19 reciprocal graph links, dependency roles and 4 exact load selections and 3 optional LoRA assets.")

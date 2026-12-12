@@ -15,7 +15,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from evidence import identity
-from start_services import ROOT, SHARE, discovered
+from start_services import COMFY_USERNAME, EDITOR_PATH, ROOT, SHARE, discovered
 
 READY = """() => window.app?.rootGraph === window.graph && !!window.graph
  && typeof app.canvas?.setGraph === 'function' && typeof app.loadGraphData === 'function'
@@ -67,7 +67,7 @@ def deny(url):
 def inspect(browser, doc, label):
     global stage
     from playwright.sync_api import expect
-    with browser.new_context(http_credentials={"username":"comfy","password":comfy}, service_workers="block") as session:
+    with browser.new_context(http_credentials={"username":COMFY_USERNAME,"password":comfy}, service_workers="block") as session:
         page = session.new_page()
         # Exercise Chromium's native authentication challenge. HTTP request interception
         # does not populate the credentials Chromium reuses for the WebSocket upgrade.
@@ -97,7 +97,7 @@ def inspect(browser, doc, label):
             if response.status < 400:
                 return
             if (stage.endswith("browser navigation") and response.status == 401
-                and response.url == URL+"/" and response.request.is_navigation_request()
+                and response.url == URL+EDITOR_PATH and response.request.is_navigation_request()
                 and response.headers.get("www-authenticate","").lower().startswith("basic ")):
                 challenges.append(401)
                 return
@@ -115,7 +115,10 @@ def inspect(browser, doc, label):
         try:
             stage=f"{label}: browser navigation"
             response = page.goto(URL+"/")
-            assert response and response.status==200, "Authenticated document did not return HTTP 200"
+            assert response and response.status==200, "Landing page did not return HTTP 200"
+            with page.expect_navigation(url=URL+EDITOR_PATH) as navigation:
+                page.get_by_role("link",name="ComfyUI",exact=True).click()
+            assert navigation.value.status==200 and navigation.value.url==URL+EDITOR_PATH, "Protected editor did not open"
             assert len(challenges)<=1, "Unexpected repeated authentication challenges"
             stage=f"{label}: editor readiness"
             page.wait_for_function(READY, timeout=120000)
@@ -186,7 +189,7 @@ def run():
                             env={**os.environ,"COMFYUI_PASSWORD":comfy,"JUPYTER_PASSWORD":jupyter})
     try:
         stage="authenticated services"
-        auth = {"Authorization":"Basic "+base64.b64encode(("comfy:"+comfy).encode()).decode()}
+        auth = {"Authorization":"Basic "+base64.b64encode((COMFY_USERNAME+":"+comfy).encode()).decode()}
         for _ in range(100):
             if proc.poll() is not None:
                 raise RuntimeError("Service supervisor exited")
@@ -200,7 +203,10 @@ def run():
         else:
             raise RuntimeError("Authenticated service startup timed out")
         assert "kernels" in status
+        assert b"ComfyUI</a>" in read(URL+"/?token=fixture-unused")
+        deny(URL+EDITOR_PATH)
         deny(URL+"/object_info")
+        deny(URL+"/ws")
         deny("http://127.0.0.1:8888/api/status")
         assert b"jupyter-config-data" in read("http://127.0.0.1:8888/lab",{"Authorization":"token "+jupyter})
         assert read(URL+"/api/userdata/workflows%2FOriginal.json",auth)==source.read_bytes()

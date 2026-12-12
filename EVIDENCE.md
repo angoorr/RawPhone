@@ -12,3 +12,7 @@
 | Registry, actual GPU inference, public browser and cold start | NOT_RUN | The settings sheet gives an estimate only. The image remains unpublished. |
 
 Prior Studio-specific CRT, rgthree, ONNX, OpenCV and Albumentations incidents do not identify dependencies in this graph. No historical frontend patch is pre-applied. Browser initialization, export, immutable evidence, partial-download behavior, auth and Pod release checks remain applicable. No third-party style was substituted and no custom precision was selected.
+
+## Deployed log and follow-up
+
+The reported six-minute Pod installed all four previously configured assets and reported local readiness at process +41.2 seconds. The manifest had no style LoRAs, and the character download was disabled. This update adds two public digest-verified style downloads plus the official restricted Civitai file when a token is provided. It also adds the reference-style link and startup milestone logs. The observed browser username was admin while the old gateway configured only comfy. The revised gateway protects the editor, API and WebSocket and accepts both names.

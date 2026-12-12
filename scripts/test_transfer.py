@@ -166,6 +166,12 @@ class StartupRecovery(unittest.IsolatedAsyncioTestCase):
                 await m.character(client)
         self.assertNotIn('fixture',str(raised.exception))
 
+    def test_optional_civitai_asset_selection(self):
+        public = {"destination":"loras/public.safetensors"}
+        restricted = {"destination":"loras/private.safetensors","requires_token":"CIVITAI_TOKEN"}
+        self.assertEqual(m.enabled_assets([public,restricted], {}),[public])
+        self.assertEqual(m.enabled_assets([public,restricted], {"CIVITAI_TOKEN":"fixture"}),[public,restricted])
+
     def test_nonpublic_download_hosts(self):
         for url in ("https://127.0.0.1/a","https://169.254.169.254/a","https://[::1]/a","http://example.com/a"):
             with self.subTest(url=url),self.assertRaises(m.InstallIssue):

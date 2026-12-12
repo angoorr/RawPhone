@@ -277,9 +277,19 @@ def setting(name, default, maximum):
     return int(value)
 
 
+def enabled_assets(assets, env):
+    return [a for a in assets if not a.get("requires_token") or env.get(a["requires_token"], "").strip()]
+
+
 async def main():
     root = Path(os.environ["COMFYUI_ROOT"])
-    assets = json.loads(Path("/usr/local/share/runpod/assets.lock.json").read_text())
+    manifest = json.loads(Path("/usr/local/share/runpod/assets.lock.json").read_text())
+    assets = enabled_assets(manifest, os.environ)
+    for asset in manifest:
+        if asset not in assets:
+            log(f"Skipped {Path(asset['destination']).name}: {asset['requires_token']} is unset")
+    if not os.getenv("CHARACTER_LORA_URL","").strip():
+        log("Skipped optional character LoRA: CHARACTER_LORA_URL is unset")
     for asset in assets:
         for url in asset["urls"]:
             check_url(url)

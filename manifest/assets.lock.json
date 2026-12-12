@@ -55,5 +55,57 @@
     ],
     "range_check": "verified_byte_1",
     "required": true
+  },
+  {
+    "id": "snapshot_v2",
+    "nodes": [
+      4
+    ],
+    "destination": "loras/RealisticSnapshotKrea2V2.safetensors",
+    "bytes": 1562410304,
+    "sha256": "bc064297da569e9f25fe362d8210b291093fad5fa4f59ea982fa4f7c4151e2bc",
+    "urls": [
+      "https://huggingface.co/stormi2/realisticsnapshot2/resolve/c4c3516f714f7a3456f1b8f7a4ec96058f5e0dfb/RealisticSnapshotKrea2V2.safetensors"
+    ],
+    "range_check": "verified_byte_1",
+    "required": false,
+    "identity_source": "https://civitai.red/api/v1/model-versions/3371723",
+    "civitai_file_id": 3260432,
+    "install_by_default": true
+  },
+  {
+    "id": "smartphone_slider",
+    "nodes": [
+      4
+    ],
+    "destination": "loras/krea-smartphone-photo-slider.safetensors",
+    "bytes": 28627768,
+    "sha256": "6468a57747ee8953036aedc28eba2034ad6355789151f4f85ef63260ed3fa2ce",
+    "urls": [
+      "https://huggingface.co/cusiman/krea_loras/resolve/2e388e04f55d803a58fc6dc6b7defa2425c0504b/krea-smartphone-photo-slider.safetensors"
+    ],
+    "range_check": "verified_byte_1",
+    "required": false,
+    "identity_source": "https://civitai.red/api/v1/model-versions/3151907",
+    "civitai_file_id": 3032561,
+    "install_by_default": true
+  },
+  {
+    "id": "rawgirl_spicy_v4",
+    "nodes": [
+      4
+    ],
+    "destination": "loras/RawGirlSpicyV4[Restricted].safetensors",
+    "bytes": 228587728,
+    "sha256": "595865091a89def5ce8e863c9cffb0ed1cf3cc25c8eb64ee640ddd118994d58e",
+    "urls": [
+      "https://civitai.red/api/download/models/3428356?fileId=3323804"
+    ],
+    "range_check": "requires_pod_auth",
+    "required": false,
+    "identity_source": "https://civitai.red/api/v1/model-versions/3428356",
+    "civitai_file_id": 3323804,
+    "install_by_default": false,
+    "requires_token": "CIVITAI_TOKEN"
   }
 ]
