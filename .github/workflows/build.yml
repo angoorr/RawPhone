@@ -1,0 +1,68 @@
+name: RawPhone image validation
+on:
+  workflow_dispatch:
+    inputs:
+      publish_candidate:
+        type: boolean
+        default: false
+        description: Publish to a private GHCR package after all checks pass
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  linux-amd64:
+    runs-on: ${{ vars.BUILD_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate source and transfers
+        run: |
+          python scripts/validate_project.py
+          python -m pip install aiohttp numpy safetensors
+          python scripts/test_transfer.py
+      - uses: docker/setup-buildx-action@v3
+      - name: Export fresh browser evidence
+        run: |
+          run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
+          docker buildx build --platform linux/amd64 --target evidence             --build-arg PREFLIGHT_RUN="$run" --output type=local,dest=outputs/evidence .
+          cat outputs/evidence/result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rawphone-preflight-${{ github.run_attempt }}
+          path: |
+            outputs/evidence/status
+            outputs/evidence/result.json
+            outputs/evidence/initial-diff.json
+          retention-days: 7
+      - name: Build and smoke-test validated runtime
+        run: |
+          run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
+          test "$(cat outputs/evidence/status)" = 0
+          docker buildx build --platform linux/amd64 --load -t rawphone:validation --build-arg PREFLIGHT_RUN="$run" .
+          docker run --rm --entrypoint /opt/venv/bin/python rawphone:validation /usr/local/lib/rawphone/require_runtime.py "$run"
+      - name: Publish private candidate if selected
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_candidate
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rawphone-social"
+          run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 --build-arg PREFLIGHT_RUN="$run"             --output type=image,push=true,compression=gzip,compression-level=9,force-compression=false             --metadata-file /tmp/rawphone-metadata.json -t "$image:sha-$GITHUB_SHA" .
+          digest=$(jq -er '."containerimage.digest"' /tmp/rawphone-metadata.json)
+          echo "$image@$digest" >> "$GITHUB_STEP_SUMMARY"
+          docker buildx imagetools inspect --raw "$image@$digest" > /tmp/rawphone-index.json
+          if jq -e 'has("manifests")' /tmp/rawphone-index.json >/dev/null; then
+            platform=$(jq -er '.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest' /tmp/rawphone-index.json)
+            docker buildx imagetools inspect --raw "$image@$platform" > /tmp/rawphone-platform.json
+          else
+            cp /tmp/rawphone-index.json /tmp/rawphone-platform.json
+          fi
+          jq -e '[.layers[].size] | {layers:length, compressed_bytes:add, largest:max}' /tmp/rawphone-platform.json >> "$GITHUB_STEP_SUMMARY"
