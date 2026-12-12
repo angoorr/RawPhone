@@ -18,6 +18,9 @@ from evidence import identity
 from start_services import COMFY_USERNAME, EDITOR_PATH, ROOT, SHARE, discovered
 
 READY = """() => window.app?.rootGraph === window.graph && !!window.graph
+ && app.extensionManager?.workflow?.tabsRestored === true
+ && app.extensionManager?.spinner === false
+ && !!app.extensionManager?.workflow?.activeWorkflow
  && typeof app.canvas?.setGraph === 'function' && typeof app.loadGraphData === 'function'
  && !!window.LiteGraph?.registered_node_types?.RawPhoneSocialExport
  && !!window.LiteGraph?.registered_node_types?.["Power Lora Loader (rgthree)"]"""
@@ -33,6 +36,22 @@ CI_EDITOR_SETTINGS = {
     "Comfy.TutorialCompleted": True,
     "Comfy.Templates.HasOpenedLibrary": True,
 }
+
+
+# The pinned frontend restores its bundled Z-Image starter graph before import.
+# Give that disposable graph the same filename-only fixtures as the shipped graph.
+CI_STARTER_MODEL_FIXTURES = (
+    "diffusion_models/z_image_turbo_bf16.safetensors",
+    "text_encoders/qwen_3_4b.safetensors",
+    "vae/ae.safetensors",
+)
+
+
+def prepare_model_fixtures(models, assets):
+    for relative in (*CI_STARTER_MODEL_FIXTURES, *(asset["destination"] for asset in assets)):
+        target = models / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
 
 
 def prepare_editor_profile(profile):
@@ -71,7 +90,10 @@ class BrowserDiagnosticsError(AssertionError):
         self.events = events
 
 
-def isolated_cancel(events):
+FOLDER_PATHS = "/internal/folder_paths"
+
+
+def single_canceled_get(events):
     if len(events) != 1:
         return False
     event = events[0]
@@ -79,20 +101,35 @@ def isolated_cancel(events):
         event["kind"] == "request failed"
         and event["network_error"] == "net::ERR_ABORTED"
         and event["method"] == "GET"
-        and event["path"] is None
         and not event["navigation"]
-        and event["resource_type"] in ("fetch", "xhr", "image", "other")
     )
 
 
-def reopen(browser, workflow):
+def superseded_folder_scan(events):
+    return (
+        single_canceled_get(events)
+        and events[0]["path"] == FOLDER_PATHS
+        and events[0]["resource_type"] == "xhr"
+        and events[0]["stage"].endswith(("workflow import", "active workflow tab"))
+    )
+
+
+def isolated_cancel(events):
+    return (
+        single_canceled_get(events)
+        and events[0]["path"] is None
+        and events[0]["resource_type"] in ("fetch", "xhr", "image", "other")
+    )
+
+
+def inspect_with_replay(browser, workflow, label):
     try:
-        return inspect(browser, workflow, "RawPhoneReopened")
+        return inspect(browser, workflow, label)
     except BrowserDiagnosticsError as error:
         if not isolated_cancel(error.events):
             raise
-        print("Reopen observed one unclassified canceled GET. Replaying once in a fresh browser context.", flush=True)
-        return inspect(browser, workflow, "RawPhoneReopened", evidence_suffix="-retry")
+        print(f"{label} observed one canceled GET. Replaying once in a fresh browser context.", flush=True)
+        return inspect(browser, workflow, label, evidence_suffix="-retry")
 
 
 def inspect(browser, doc, label, evidence_suffix=""):
@@ -107,6 +144,8 @@ def inspect(browser, doc, label, evidence_suffix=""):
         challenges = []
         sockets = {}
         upgrades = []
+        startup_folder_requests = set()
+        folder_paths_rechecked = False
         cdp = session.new_cdp_session(page)
         cdp.send("Network.enable")
         cdp.on("Network.webSocketCreated",lambda event:sockets.update({event["requestId"]:event["url"]}))
@@ -123,6 +162,10 @@ def inspect(browser, doc, label, evidence_suffix=""):
                 path = None
             elif path.startswith(("/api/userdata/", "/userdata/")):
                 path = "/api/userdata/<file>"
+            elif path == FOLDER_PATHS:
+                pass
+            elif path.startswith("/internal/"):
+                path = "/internal/<route>"
             elif path.startswith(("/api/", "/assets/", "/extensions/", "/scripts/", "/rgthree/api/")):
                 if not re.fullmatch(r"/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]*", path):
                     path = "/<local editor resource>"
@@ -152,6 +195,13 @@ def inspect(browser, doc, label, evidence_suffix=""):
                 else "external" if urlsplit(request.url).scheme in ("http", "https") else "inline"
             )
             errors[-1]["stage"] = stage
+        def track_folder_paths(request):
+            if urlsplit(request.url).netloc == urlsplit(URL).netloc and urlsplit(request.url).path == FOLDER_PATHS:
+                startup_folder_requests.add(request)
+
+        page.on("request", track_folder_paths)
+        page.on("requestfinished", lambda request: startup_folder_requests.discard(request))
+        page.on("requestfailed", lambda request: startup_folder_requests.discard(request))
         page.on("requestfailed", request_failed)
         page.on("console", lambda msg:record("console error",msg.location.get("url",""))
                 if msg.type=="error" else None)
@@ -166,6 +216,11 @@ def inspect(browser, doc, label, evidence_suffix=""):
             assert len(challenges)<=1, "Unexpected repeated authentication challenges"
             stage=f"{label}: editor readiness"
             page.wait_for_function(READY, timeout=120000)
+            stage=f"{label}: startup model scan"
+            deadline = time.monotonic() + 15
+            while startup_folder_requests and time.monotonic() < deadline:
+                page.wait_for_timeout(50)
+            assert not startup_folder_requests, "Startup folder-path lookup did not finish"
             stage=f"{label}: workflow import"
             assert page.evaluate("async ([doc,name])=>await app.loadGraphData(doc,true,true,name)", [doc,label]) is not False
             stage=f"{label}: active workflow tab"
@@ -186,11 +241,26 @@ def inspect(browser, doc, label, evidence_suffix=""):
             stage=f"{label}: browser diagnostics"
             for _ in page.evaluate("window.rejections || []"):
                 record("unhandled promise rejection")
-            if errors:
+            if superseded_folder_scan(errors):
+                stage=f"{label}: folder-path lookup recheck"
+                # A replaced missing-model scan aborts its XHR. Prove this API still works
+                # in the actual browser context before treating the cancellation as benign.
+                folder_paths_rechecked = page.evaluate("""async path => {
+                    const response = await fetch(path, {cache:'no-store', signal:AbortSignal.timeout(5000)});
+                    if (!response.ok) return false;
+                    const folders = await response.json();
+                    return ['diffusion_models','text_encoders','vae','loras','upscale_models']
+                        .every(key => Array.isArray(folders[key]) && folders[key].length > 0);
+                }""", FOLDER_PATHS)
+                assert folder_paths_rechecked, "Recheck did not return the expected model folders"
+                for _ in page.evaluate("window.rejections || []"):
+                    record("unhandled promise rejection")
+            if len(errors) > int(folder_paths_rechecked):
                 raise BrowserDiagnosticsError(errors.copy())
             return graph
         finally:
-            (report/(label+evidence_suffix+"-browser.json")).write_text(json.dumps({"events":errors,"basic_challenges":challenges,"websocket_status":upgrades},indent=2))
+            (report/(label+evidence_suffix+"-browser.json")).write_text(json.dumps({"events":errors,"basic_challenges":challenges,"websocket_status":upgrades,
+                "folder_paths_rechecked":folder_paths_rechecked},indent=2))
 
 
 def compare(original, current, label):
@@ -224,10 +294,7 @@ def run():
     assert hashlib.sha256(source.read_bytes()).hexdigest()==expected
     gates["V01"]="PASS"
     prepare_editor_profile(source.parent.parent)
-    for asset in json.loads((SHARE/"assets.lock.json").read_text()):
-        target = ROOT/"models"/asset["destination"]
-        target.parent.mkdir(parents=True,exist_ok=True)
-        target.touch()
+    prepare_model_fixtures(ROOT/"models", json.loads((SHARE/"assets.lock.json").read_text()))
     comfy,jupyter=secrets.token_urlsafe(32),secrets.token_urlsafe(32)+"+&/="
     proc = subprocess.Popen([sys.executable,str(Path(__file__).with_name("start_services.py")),"--cpu-fixtures"],
                             env={**os.environ,"COMFYUI_PUBLIC":"0","COMFYUI_PASSWORD":comfy,"JUPYTER_PASSWORD":jupyter})
@@ -267,9 +334,9 @@ def run():
         assert evidence["frontend"]["bundles"] == {"index-BmHD7cv_.js": BUNDLE_SHA256}, "Frontend bundle changed"
         with sync_playwright() as pw:
             browser=pw.chromium.launch(args=["--no-sandbox","--disable-dev-shm-usage"])
-            first=inspect(browser,original,"RawPhone")
+            first=inspect_with_replay(browser,original,"RawPhone")
             compare(original,first,"initial")
-            second=reopen(browser,first["workflow"])
+            second=inspect_with_replay(browser,first["workflow"],"RawPhoneReopened")
             compare(original,second,"reopened")
             assert second["output"]==first["output"]
             (report/"api-smoke.json").write_text(json.dumps(first["output"]))

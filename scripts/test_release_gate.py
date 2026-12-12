@@ -65,7 +65,7 @@ class ReleaseGateTests(unittest.TestCase):
             check(self.root, "current")
 
 
-class ReopenDiagnosticsTests(unittest.TestCase):
+class ImportDiagnosticsTests(unittest.TestCase):
     def setUp(self):
         with patch.object(sys, "argv", ["preflight.py", ".", "fixture"]):
             import preflight
@@ -77,17 +77,27 @@ class ReopenDiagnosticsTests(unittest.TestCase):
 
     def test_one_fresh_reopen_preserves_attempt_identity(self):
         failure = self.pf.BrowserDiagnosticsError([self.event])
-        with patch.object(self.pf, "inspect", side_effect=[failure, "verified"]) as inspect:
-            self.assertEqual(self.pf.reopen(self.browser,self.workflow), "verified")
-        self.assertEqual(inspect.call_count, 2)
-        self.assertEqual(inspect.call_args.args, (self.browser,self.workflow,"RawPhoneReopened"))
-        self.assertEqual(inspect.call_args.kwargs, {"evidence_suffix":"-retry"})
+        for label in ("RawPhone","RawPhoneReopened"):
+            with self.subTest(label=label):
+                with patch.object(self.pf, "inspect", side_effect=[failure, "verified"]) as inspect:
+                    self.assertEqual(self.pf.inspect_with_replay(self.browser,self.workflow,label), "verified")
+                self.assertEqual(inspect.call_count, 2)
+                self.assertEqual(inspect.call_args.args, (self.browser,self.workflow,label))
+                self.assertEqual(inspect.call_args.kwargs, {"evidence_suffix":"-retry"})
+
+    def test_only_the_reviewed_folder_path_cancellation_can_be_rechecked(self):
+        event = {**self.event, "path":self.pf.FOLDER_PATHS, "resource_type":"xhr",
+                 "stage":"RawPhone: active workflow tab"}
+        self.assertTrue(self.pf.superseded_folder_scan([event]))
+        self.assertFalse(self.pf.superseded_folder_scan([{**event, "stage":"RawPhone: editor readiness"}]))
+        self.assertFalse(self.pf.superseded_folder_scan([{**event, "path":"/internal/<route>"}]))
+        self.assertFalse(self.pf.isolated_cancel([event]))
 
     def test_repeated_cancellation_remains_fatal(self):
         failure = self.pf.BrowserDiagnosticsError([self.event])
         with patch.object(self.pf, "inspect", side_effect=failure) as inspect:
             with self.assertRaises(self.pf.BrowserDiagnosticsError):
-                self.pf.reopen(self.browser,self.workflow)
+                self.pf.inspect_with_replay(self.browser,self.workflow,"RawPhoneReopened")
         self.assertEqual(inspect.call_count, 2)
 
     def test_critical_and_multiple_events_never_yield_a_retry(self):
@@ -107,7 +117,7 @@ class ReopenDiagnosticsTests(unittest.TestCase):
                 failure=self.pf.BrowserDiagnosticsError(events)
                 with patch.object(self.pf, "inspect", side_effect=failure) as inspect:
                     with self.assertRaises(self.pf.BrowserDiagnosticsError):
-                        self.pf.reopen(self.browser,self.workflow)
+                        self.pf.inspect_with_replay(self.browser,self.workflow,"RawPhoneReopened")
                 inspect.assert_called_once()
 
 if __name__=="__main__":
