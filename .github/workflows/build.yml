@@ -24,6 +24,8 @@ jobs:
       - name: Validate source and transfers
         run: |
           python scripts/validate_project.py
+          python scripts/test_release_gate.py
+          python scripts/test_rawphone_contract.py
           python -m pip install aiohttp numpy safetensors
           python scripts/test_transfer.py
       - uses: docker/setup-buildx-action@v3
@@ -39,12 +41,13 @@ jobs:
           path: |
             outputs/evidence/status
             outputs/evidence/result.json
-            outputs/evidence/initial-diff.json
+            outputs/evidence/*-diff.json
+            outputs/evidence/*-browser.json
           retention-days: 7
       - name: Build and smoke-test validated runtime
         run: |
           run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
-          test "$(cat outputs/evidence/status)" = 0
+          python scripts/check_ci_result.py outputs/evidence "$run"
           docker buildx build --platform linux/amd64 --load -t rawphone:validation --build-arg PREFLIGHT_RUN="$run" .
           docker run --rm --entrypoint /opt/venv/bin/python rawphone:validation /usr/local/lib/rawphone/require_runtime.py "$run"
       - name: Publish private candidate if selected
